@@ -4,12 +4,10 @@ on:
   pull_request_target:
     types: [opened, reopened, synchronize, labeled, unlabeled]
 
-permissions:
-  actions: read
-  pull-requests: read
+permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  group: workflow-guard-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -17,13 +15,19 @@ jobs:
     name: Workflow guard
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: read
     steps:
       - name: Require the owner's label for changes to the files that define the checks
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.pull_request.number }}
           SHA: ${{ github.event.pull_request.head.sha }}
-          GUARDED: '^(\.github/|scripts/|\.gitleaks\.toml$|\.squawk\.toml$|\.pre-commit-config\.yaml$)'
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          OWNER: bezmoradi
+          GUARDED: '^(\.github/|scripts/|proctor/|compose\.yaml$|db/init-agent\.sql$|\.gitleaks\.toml$|\.squawk\.toml$|\.pre-commit-config\.yaml$|\.gitattributes$|\.gitmodules$|\.lfsconfig$|CODEOWNERS$|docs/CODEOWNERS$)'
         run: |
           set -euo pipefail
           gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files" > "$RUNNER_TEMP/files.json"
@@ -41,15 +45,15 @@ jobs:
           fi
           labeled=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels" --jq 'any(.[]; .name == "review-override")')
           gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$NUMBER/events" > "$RUNNER_TEMP/events.json"
-          added=$(jq -rs '[add | .[] | select(.event == "labeled" and .label.name == "review-override") | .created_at] | max // empty' "$RUNNER_TEMP/events.json")
+          added=$(jq -rs --arg owner "$OWNER" '[add | .[] | select(.event == "labeled" and .label.name == "review-override" and .actor.login == $owner) | .created_at] | max // empty' "$RUNNER_TEMP/events.json")
           forced=$(jq -rs '[add | .[] | select(.event == "head_ref_force_pushed") | .created_at] | max // empty' "$RUNNER_TEMP/events.json")
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$SHA" > "$RUNNER_TEMP/runs.json"
-          pushed=$(jq -rs '[.[].workflow_runs[].created_at] | min // empty' "$RUNNER_TEMP/runs.json")
+          pushed=$(jq -rs --arg ref "$HEAD_REF" --arg repo "$HEAD_REPO" '[.[].workflow_runs[] | select(.event == "pull_request_target" and .name == "Workflow guard" and .head_branch == $ref and .head_repository.full_name == $repo) | .created_at] | min // empty' "$RUNNER_TEMP/runs.json")
           if [[ "$forced" > "$pushed" ]]; then
             pushed=$forced
           fi
           if [ "$labeled" = true ] && [ -n "$pushed" ] && [[ "$added" > "$pushed" ]]; then
-            echo "The owner added the review-override label after this commit was pushed, so these changes are allowed:"
+            echo "The owner ($OWNER) added the review-override label after this commit was pushed, so these changes are allowed:"
             echo "$changed"
             exit 0
           fi

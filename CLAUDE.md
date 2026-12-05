@@ -22,15 +22,15 @@ A single-operator Python 3.12 agent. It runs daily on a Raspberry Pi in Docker, 
   1. Create an issue that describes the change, before any commit.
   2. Create a branch from the latest `main`.
   3. Commit on the branch and push the branch.
-  4. Open a pull request with `Closes #<issue>` in its description. The PR hygiene job fails without a linked issue (REQ-34).
-  5. Merge only after every check passes, Claude review included: Claude must post no findings (REQ-44, REQ-45).
+  4. Open a pull request with `Closes #<issue>` in its description. The Linked issue check fails without one (REQ-34).
+  5. Merge only after every check passes, Claude review included: Claude must post no findings (REQ-44, REQ-45). The rule on `main` allows squash merges only.
 
-  **Never push to `main` directly.** The rule on `main` blocks it, and blocks a merge while any check is red (REQ-50).
+  **Never push to `main` directly.** The rule on `main` blocks it, and blocks a merge while any check is red (REQ-50). `.github/rulesets/main.json` is a copy of that rule: change it in the same pull request as a change to the rule, such as a check added or renamed, and the owner applies it on GitHub.
 
   **Never add the `review-override` label.** It passes Claude review without Claude's approval, and only the owner decides that. It counts only for commits pushed before it was added, so a later push is reviewed again. Never re-run Claude review or the Workflow guard yourself.
-- **The pipeline enforces these rules** (`.github/workflows/`, ARCHITECTURE.md section 12) with 17 checks, from no comments and no tests to strict types, dead code, the secret scan, the vulnerability audit and Claude review. Git hooks run most of them locally (REQ-47): the fast checks on every commit, and Types, Duplicates, Vulnerabilities and Secrets on every push. Never bypass them with `--no-verify`; fix what they report.
+- **The pipeline enforces these rules** (`.github/workflows/`, ARCHITECTURE.md section 12) with 18 checks, from no comments and no tests to strict types, dead code, the secret scan, the vulnerability audit and Claude review. Git hooks run most of them locally (REQ-47): the fast checks on every commit, and Types, Duplicates, Vulnerabilities and Secrets on every push. Never bypass them with `--no-verify`; fix what they report.
   - A new kind of file fails the comment check until `scripts/check_no_comments.py` gets a check for it.
-  - The Workflow guard fails a pull request that changes `.github/`, `scripts/`, `.gitleaks.toml`, `.squawk.toml` or `.pre-commit-config.yaml` until the owner adds `review-override`, because those files define the checks.
+  - The Workflow guard fails a pull request that changes `.github/`, `scripts/`, `proctor/`, `compose.yaml`, `db/init-agent.sql`, `.gitleaks.toml`, `.squawk.toml`, `.pre-commit-config.yaml`, `.gitattributes`, `.gitmodules`, `.lfsconfig` or a `CODEOWNERS` file until the owner's own account adds `review-override` after the latest push, because those files define the checks or what Proctor's authoritative run takes from the base commit.
   - Ruff bans each boundary's import outside its owning module (the table below). Don't add an exemption to `pyproject.toml` to get around it; move the code into the owner.
   - With no `noqa` and no `type: ignore`, fix the code instead. Where a rule truly doesn't apply, exempt it per file in `pyproject.toml`, and give the reason in ARCHITECTURE.md section 12.
   - Don't raise the complexity limit (19); split the function.
