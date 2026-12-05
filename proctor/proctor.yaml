@@ -6,8 +6,10 @@ requires:
   proctor: "0.8"
   features:
     - app_logs
+    - ci.approval
     - compose
     - compose.outputs
+    - diff.github_event
     - environment
     - environment.checkout
     - environment.name
@@ -28,6 +30,13 @@ requires:
     - postgres.timeout
     - references.time
     - relations
+    - report.verdict
+    - report.verdict_all_proofs
+    - report.verdict_driver_proof
+    - report.verdict_unowned_changes
+    - run.base_environment
+    - run.base_environment_approved_head
+    - run.github_event
     - run.instances
     - sim.modes
     - spy
