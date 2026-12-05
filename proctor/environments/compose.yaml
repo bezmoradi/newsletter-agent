@@ -121,7 +121,7 @@ services:
     restart: "no"
     network_mode: none
     cap_drop: [ALL]
-    cap_add: [CHOWN, FOWNER]
+    cap_add: [CHOWN, DAC_READ_SEARCH, FOWNER]
     security_opt: ["no-new-privileges:true"]
     entrypoint:
       - sh
