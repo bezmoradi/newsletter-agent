@@ -5,24 +5,26 @@ tools, except WebSearch in sessions that ask for it.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
-from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field, replace
-from typing import Any, cast
+from typing import Any
 
 from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
+    ClaudeSDKClient,
     CLIConnectionError,
     CLINotFoundError,
     EffortLevel,
-    Message,
+    HookCallback,
+    HookContext,
+    HookInput,
+    HookJSONOutput,
+    HookMatcher,
     ProcessError,
     ResultError,
     ResultMessage,
     SystemMessage,
-    query,
 )
 
 from newsletter_agent.text import storable_json
@@ -83,6 +85,7 @@ class Structured:
 class _Signals:
     expected_tools: list[str]
     tools: list[str] | None = None
+    held: bool = False
     status: int | None = None
     assistant_error: str | None = None
     retry_error: str | None = None
@@ -97,9 +100,10 @@ def structured(
     web_search: bool = False,
 ) -> Structured:
     """Ask Claude for JSON that matches schema. Claude has no tools, or only WebSearch when
-    web_search is set, and the session fails closed if Claude Code offers anything else. Raises
-    ClaudeAuthError, ClaudeUnavailable or ClaudeOutputError; the Claude Code process has ended
-    when it returns or raises.
+    web_search is set. The prompt is held back until Claude Code's init message lists its tools,
+    and the session fails closed before the prompt reaches the model if it offers anything else.
+    Raises ClaudeAuthError, ClaudeUnavailable or ClaudeOutputError; the Claude Code process has
+    ended when it returns or raises.
     """
     return asyncio.run(_structured(prompt, schema, model, timeout, web_search))
 
@@ -108,6 +112,7 @@ async def _structured(
     prompt: str, schema: dict[str, Any], model: str, timeout: float, web_search: bool
 ) -> Structured:
     tools = [WEB_SEARCH_TOOL] if web_search else []
+    signals = _Signals(expected_tools=sorted([STRUCTURED_TOOL, *tools]))
     options = ClaudeAgentOptions(
         tools=tools,
         allowed_tools=tools,
@@ -118,21 +123,25 @@ async def _structured(
         model=model,
         effort=EFFORT,
         max_turns=WEB_SEARCH_MAX_TURNS if web_search else MAX_TURNS,
+        hooks={"UserPromptSubmit": [HookMatcher(hooks=[_hold_until_checked(signals)])]},
     )
-    signals = _Signals(expected_tools=sorted([STRUCTURED_TOOL, *tools]))
     result: Structured | None = None
     try:
-        async with asyncio.timeout(timeout):
-            messages = cast(AsyncGenerator[Message, None], query(prompt=prompt, options=options))
-            async with contextlib.aclosing(messages) as stream:
-                async for message in stream:
-                    if isinstance(message, SystemMessage):
-                        _on_system(message, signals)
-                    elif isinstance(message, AssistantMessage) and message.error:
-                        signals.assistant_error = message.error
-                    elif isinstance(message, ResultMessage):
-                        result = _on_result(message, model, signals)
-                        break
+        async with asyncio.timeout(timeout), ClaudeSDKClient(options) as client:
+            await client.query(prompt)
+            await _turn(client, signals)
+            if signals.tools is None:
+                raise ClaudeAuthError(
+                    "Claude Code sent no init message, so its tools couldn't be checked"
+                )
+            if not signals.held:
+                raise ClaudeAuthError(
+                    "Claude Code sent the prompt before its tools could be checked"
+                )
+            await client.query(prompt)
+            message = await _turn(client, signals)
+            if message is not None:
+                result = _on_result(message, model, signals)
     except TimeoutError:
         if result is not None:
             return result
@@ -155,6 +164,29 @@ async def _structured(
     if result is None:
         raise ClaudeOutputError("the stream ended without a result")
     return result
+
+
+def _hold_until_checked(signals: _Signals) -> HookCallback:
+    async def hold(
+        _input: HookInput, _tool_use_id: str | None, _context: HookContext
+    ) -> HookJSONOutput:
+        if signals.tools is None:
+            signals.held = True
+            return {"decision": "block", "reason": "Claude Code's tools aren't checked yet"}
+        return {}
+
+    return hold
+
+
+async def _turn(client: ClaudeSDKClient, signals: _Signals) -> ResultMessage | None:
+    async for message in client.receive_response():
+        if isinstance(message, SystemMessage):
+            _on_system(message, signals)
+        elif isinstance(message, AssistantMessage) and message.error:
+            signals.assistant_error = message.error
+        elif isinstance(message, ResultMessage):
+            return message
+    return None
 
 
 def _on_system(message: SystemMessage, signals: _Signals) -> None:
@@ -188,10 +220,6 @@ def _on_result(message: ResultMessage, model: str, signals: _Signals) -> Structu
         usage=dict(message.usage or {}),
         cost_usd=message.total_cost_usd,
     )
-    if signals.tools is None:
-        raise ClaudeAuthError(
-            "Claude Code sent no init message, so its tools couldn't be checked", (spent,)
-        )
     if message.is_error:
         signals.status = message.api_error_status or signals.status
         if message.subtype.startswith("error_max") or message.terminal_reason == "max_turns":
