@@ -43,6 +43,12 @@ def hash_comments(text: str) -> list[int]:
     ]
 
 
+def shell_comments(text: str) -> list[int]:
+    """Hash comments, except the interpreter line a script must start with to run as a program."""
+    found = hash_comments(text)
+    return found[1:] if found[:1] == [1] and text.startswith("#!") else found
+
+
 def systemd_comments(text: str) -> list[int]:
     semicolons = [
         number for number, line in enumerate(text.splitlines(), 1) if line.lstrip().startswith(";")
@@ -64,6 +70,7 @@ BY_NAME: dict[str, Check] = {
     ".gitignore": hash_comments,
     ".dockerignore": hash_comments,
     ".python-version": hash_comments,
+    "CODEOWNERS": hash_comments,
 }
 BY_SUFFIX: dict[str, Check] = {
     ".py": python_comments,
@@ -73,6 +80,7 @@ BY_SUFFIX: dict[str, Check] = {
     ".yaml": hash_comments,
     ".yml": hash_comments,
     ".conf": hash_comments,
+    ".sh": shell_comments,
     ".service": systemd_comments,
     ".timer": systemd_comments,
 }

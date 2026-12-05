@@ -1,0 +1,215 @@
+scenarios:
+  - id: FAIL-001
+    name: A rejected Claude token fails the run with exit 2 and one failure email, to the owner only
+    steps:
+      - id: mail-mark
+        do: mail.received
+        expect: { present: [$.last_seq] }
+        save: { mail_mark: $.last_seq }
+      - id: runs-mark
+        do: db.query
+        with: { connection: app, query: "SELECT coalesce(max(id), 0)::int AS id FROM runs" }
+        expect: { equal: { $.row_count: 1 }, present: ["$.rows[0].id"] }
+        save: { runs_mark: "$.rows[0].id" }
+      - id: owner-feed
+        do: web.respond
+        as: owner_feed
+        with:
+          route: feed_one
+          answers:
+            - headers: { Content-Type: application/atom+xml }
+              text: >-
+                <feed xmlns="http://www.w3.org/2005/Atom"><title>One</title><id>urn:newsletter-test:one</id>
+                <entry><title>Owner item ${run.id}</title><id>urn:newsletter-test:fail-owner:${run.id}</id>
+                <link href="https://articles.newsletter.test/fail-owner-${run.id}"/><updated>${time.now}</updated></entry></feed>
+        expect: { equal: { $.active: true } }
+        save: { web_mark: $.last_seq }
+      - id: reader-feed
+        do: web.respond
+        as: reader_feed
+        with:
+          route: feed_two
+          answers:
+            - headers: { Content-Type: application/atom+xml }
+              text: >-
+                <feed xmlns="http://www.w3.org/2005/Atom"><title>Two</title><id>urn:newsletter-test:two</id>
+                <entry><title>Reader item ${run.id}</title><id>urn:newsletter-test:fail-reader:${run.id}</id>
+                <link href="https://articles.newsletter.test/fail-reader-${run.id}"/><updated>${time.now}</updated></entry></feed>
+        expect: { equal: { $.active: true } }
+      - id: token-rejected
+        do: llm.fail
+        as: token_rejected
+        with:
+          route: "*"
+          status: 401
+          json: { type: error, error: { type: authentication_error, message: "invalid bearer token ${run.id}" } }
+        expect: { equal: { $.active: true } }
+        save: { llm_mark: $.last_seq }
+      - id: run
+        do: jobs.run
+        with: { job: agent, args: [fail, "${run.id}", run] }
+        expect: { equal: { $.exit_code: 2 } }
+      - id: fetched
+        do: web.received
+        with: { after: "${web_mark}" }
+        expect:
+          any:
+            $.entries:
+              - { route: feed_one, fault: true }
+              - { route: feed_two, fault: true }
+      - id: model-refused
+        do: llm.received
+        with: { after: "${llm_mark}" }
+        expect:
+          at_least: { $.count: 1 }
+          none: { $.entries: { status: 200 } }
+      - id: one-failure-email
+        do: mail.received
+        with: { after: "${mail_mark}", where: { $.kind: email } }
+        expect:
+          equal:
+            $.count: 1
+            "$.entries[0].envelope_to": [owner@newsletter.test]
+            "$.entries[0].subject": "Newsletter agent failed (${time.today})"
+          contains:
+            "$.entries[0].text": "Reason: Claude can't be used until this is fixed:"
+          excludes:
+            "$.entries[0].text": ["Owner item ${run.id}", "Reader item ${run.id}"]
+      - id: run-failed
+        do: db.query
+        with:
+          connection: app
+          query: "SELECT status, notice_sent, (SELECT count(*)::int FROM digests d WHERE d.run_id = runs.id) AS digests FROM runs WHERE id > $1 ORDER BY id"
+          args: ["${runs_mark}"]
+        expect:
+          equal: { $.rows: [{ status: failed, notice_sent: true, digests: 0 }] }
+
+  - id: DEL-001
+    name: A digest Gmail refuses to send stays unsent with the reply code, and the next run delivers it
+    steps:
+      - id: mail-mark
+        do: mail.received
+        expect: { present: [$.last_seq] }
+        save: { mail_mark: $.last_seq }
+      - id: feed
+        do: web.respond
+        as: feed
+        with:
+          route: feed_one
+          answers:
+            - headers: { Content-Type: application/atom+xml }
+              text: >-
+                <feed xmlns="http://www.w3.org/2005/Atom"><title>One</title><id>urn:newsletter-test:one</id>
+                <entry><title>Delivered later ${run.id}</title><id>urn:newsletter-test:deliver:${run.id}</id>
+                <link href="https://articles.newsletter.test/deliver-${run.id}"/><updated>${time.now}</updated></entry></feed>
+        expect: { equal: { $.active: true } }
+        save: { web_mark: $.last_seq }
+      - id: login-refused
+        do: mail.fail
+        as: login_refused
+        with: { smtp: { stage: auth, code: 535, text: "5.7.8 Username and Password not accepted ${run.id}" }, times: 2 }
+        expect: { equal: { $.active: true } }
+      - id: first-run
+        do: jobs.run
+        with: { job: agent, args: [deliver, "${run.id}-1", run] }
+        expect: { equal: { $.exit_code: 0 } }
+      - id: fetched
+        do: web.received
+        with: { after: "${web_mark}", where: { $.route: feed_one } }
+        expect: { equal: { $.count: 1, "$.entries[0].fault": true } }
+      - id: refused
+        do: mail.received
+        with: { after: "${mail_mark}", where: { $.kind: { matches: email|refusal } } }
+        expect:
+          equal: { $.count: 2 }
+          count: { $.entries: { is: 2, where: { kind: refusal, stage: auth, code: 535, fault: true } } }
+        save: { retry_mark: $.last_seq }
+      - id: unsent
+        do: db.query
+        with:
+          connection: app
+          query: >-
+            SELECT d.sent_at IS NULL AS unsent, d.send_error, r.status FROM items i JOIN digest_items di ON di.item_id = i.id
+            JOIN digests d ON d.id = di.digest_id JOIN runs r ON r.id = d.run_id WHERE i.title = $1
+          args: ["Delivered later ${run.id}"]
+        expect:
+          equal: { $.rows: [{ unsent: true, send_error: SMTPAuthenticationError 535, status: partial }] }
+      - id: second-run
+        do: jobs.run
+        with: { job: agent, args: [deliver, "${run.id}-2", run] }
+        expect: { equal: { $.exit_code: 0 } }
+      - id: delivered
+        do: mail.received
+        with: { after: "${retry_mark}", where: { $.kind: { matches: email|refusal } } }
+        expect:
+          equal:
+            $.count: 1
+            "$.entries[0].kind": email
+            "$.entries[0].envelope_to": [owner@newsletter.test]
+            "$.entries[0].subject": "Delivery news: 1 item (${time.today})"
+          contains: { "$.entries[0].text": "Delivered later ${run.id}" }
+      - id: sent
+        do: db.query
+        with:
+          connection: app
+          query: >-
+            SELECT d.sent_at IS NOT NULL AS sent FROM items i JOIN digest_items di ON di.item_id = i.id
+            JOIN digests d ON d.id = di.digest_id WHERE i.title = $1
+          args: ["Delivered later ${run.id}"]
+        expect:
+          equal: { $.rows: [{ sent: true }] }
+
+  - id: TOOL-001
+    name: When Claude Code offers a tool beyond StructuredOutput, the run fails closed before any prompt reaches the model
+    steps:
+      - id: mail-mark
+        do: mail.received
+        expect: { present: [$.last_seq] }
+        save: { mail_mark: $.last_seq }
+      - id: runs-mark
+        do: db.query
+        with: { connection: app, query: "SELECT coalesce(max(id), 0)::int AS id FROM runs" }
+        expect: { equal: { $.row_count: 1 }, present: ["$.rows[0].id"] }
+        save: { runs_mark: "$.rows[0].id" }
+      - id: llm-mark
+        do: llm.received
+        expect: { present: [$.last_seq] }
+        save: { llm_mark: $.last_seq }
+      - id: feed
+        do: web.respond
+        as: feed
+        with:
+          route: feed_one
+          answers:
+            - headers: { Content-Type: application/atom+xml }
+              text: >-
+                <feed xmlns="http://www.w3.org/2005/Atom"><title>One</title><id>urn:newsletter-test:one</id>
+                <entry><title>Tool check ${run.id}</title><id>urn:newsletter-test:tools:${run.id}</id>
+                <link href="https://articles.newsletter.test/tools-${run.id}"/><updated>${time.now}</updated></entry></feed>
+        expect: { equal: { $.active: true } }
+        save: { web_mark: $.last_seq }
+      - id: run
+        do: jobs.run
+        with: { job: agent-extra-tool, args: [tools, "${run.id}", run] }
+        expect: { equal: { $.exit_code: 2 } }
+      - id: fetched
+        do: web.received
+        with: { after: "${web_mark}", where: { $.route: feed_one } }
+        expect: { equal: { $.count: 1, "$.entries[0].fault": true } }
+      - id: failure-email
+        do: mail.received
+        with: { after: "${mail_mark}", where: { $.kind: email } }
+        expect:
+          equal: { $.count: 1, "$.entries[0].envelope_to": [owner@newsletter.test], "$.entries[0].subject": "Newsletter agent failed (${time.today})" }
+          contains:
+            "$.entries[0].text": "Reason: Claude can't be used until this is fixed: Claude Code offered tools ['Bash', 'StructuredOutput'], expected ['StructuredOutput']"
+      - id: run-failed
+        do: db.query
+        with: { connection: app, query: "SELECT status, notice_sent FROM runs WHERE id > $1 ORDER BY id", args: ["${runs_mark}"] }
+        expect:
+          equal: { $.rows: [{ status: failed, notice_sent: true }] }
+      - id: no-prompt-sent
+        do: llm.received
+        with: { after: "${llm_mark}" }
+        expect:
+          equal: { $.count: 0 }

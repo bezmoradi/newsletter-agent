@@ -1,0 +1,50 @@
+version: 1
+redact:
+  headers: [x-goog-api-key]
+  form: [client_id, client_secret, refresh_token]
+headers: { Cache-Control: no-store }
+routes:
+  - id: feed_one
+    match: { method: GET, path: /one.atom, host: feeds.newsletter.test }
+    respond:
+      headers: { Content-Type: application/atom+xml }
+      text: '<feed xmlns="http://www.w3.org/2005/Atom"><title>One</title><id>urn:newsletter-test:one</id></feed>'
+  - id: feed_two
+    match: { method: GET, path: /two.atom, host: feeds.newsletter.test }
+    respond:
+      headers: { Content-Type: application/atom+xml }
+      text: '<feed xmlns="http://www.w3.org/2005/Atom"><title>Two</title><id>urn:newsletter-test:two</id></feed>'
+  - id: article
+    match: { method: GET, path: "/{slug}", host: articles.newsletter.test }
+    respond:
+      headers: { Content-Type: text/html; charset=utf-8 }
+      text: >-
+        <html><head><title>Agents in production</title></head><body><main><article>
+        <h1>Agents in production</h1>
+        <p>A team that runs coding agents in production describes how it reviews every change an agent makes before it merges.</p>
+        <p>Each agent works in its own git worktree, and a second agent reviews the diff against the issue it was given.</p>
+        <p>The team measured how often the reviewer caught a defect that the author agent missed, over three months of work.</p>
+        <p>It found that tests written before the change caught more defects than a review of the finished diff did.</p>
+        <p>The article ends with the checklist the team now gives every agent, and the cases where a person still decides.</p>
+        </article></main></body></html>
+  - id: youtube_likes
+    match:
+      method: GET
+      path: /youtube/v3/playlistItems
+      host: www.googleapis.com
+      query: { playlistId: LL }
+      headers: { authorization: Bearer sim-youtube-access }
+    respond:
+      json: { items: [] }
+  - id: youtube_channels
+    match: { method: GET, path: /youtube/v3/channels, host: www.googleapis.com }
+    respond:
+      json: { items: [{ id: UCnewsletterproctorprobe }] }
+  - id: google_token
+    match:
+      method: POST
+      path: /token
+      host: oauth2.googleapis.com
+      form: { grant_type: refresh_token }
+    respond:
+      json: { access_token: sim-youtube-access, expires_in: 3599, token_type: Bearer, scope: "https://www.googleapis.com/auth/youtube.readonly" }

@@ -1,0 +1,119 @@
+version: 1
+routes:
+  - id: check_ok
+    match:
+      method: POST
+      path: /v1/messages
+      anthropic: { tools_include: [StructuredOutput], prompt_matches: '(?s).*Return ok set to true\..*' }
+    respond:
+      anthropic: { tool_use: { name: StructuredOutput, input: { ok: true } }, usage: { input_tokens: 12, output_tokens: 5 } }
+  - id: search
+    match:
+      method: POST
+      path: /v1/messages
+      anthropic: { tools_include: [StructuredOutput], prompt_matches: '(?s).*Find recent web pages about this topic.*' }
+    respond:
+      anthropic: { tool_use: { name: StructuredOutput, input: { results: [] } }, usage: { input_tokens: 300, output_tokens: 20 } }
+  - id: triage
+    match:
+      method: POST
+      path: /v1/messages
+      anthropic: { tools_include: [StructuredOutput], prompt_matches: "(?s).*You sort one reader's reading queue by title.*" }
+    respond:
+      anthropic:
+        tool_use:
+          name: StructuredOutput
+          input:
+            items:
+              - { n: 1, score: 8 }
+              - { n: 2, score: 8 }
+              - { n: 3, score: 8 }
+              - { n: 4, score: 8 }
+        usage: { input_tokens: 400, output_tokens: 40 }
+  - id: score
+    match:
+      method: POST
+      path: /v1/messages
+      anthropic: { tools_include: [StructuredOutput], prompt_matches: '(?s).*You score new articles and videos for one reader.*' }
+    respond:
+      anthropic:
+        tool_use:
+          name: StructuredOutput
+          input:
+            items:
+              - { n: 1, score: 9, reason: Close to what the reader follows about coding agents. }
+              - { n: 2, score: 9, reason: Close to what the reader follows about coding agents. }
+              - { n: 3, score: 9, reason: Close to what the reader follows about coding agents. }
+              - { n: 4, score: 9, reason: Close to what the reader follows about coding agents. }
+        usage: { input_tokens: 900, output_tokens: 80 }
+  - id: digest_retry
+    match:
+      method: POST
+      path: /v1/messages
+      anthropic: { tools_include: [StructuredOutput], turn: followup, first_prompt_matches: "(?s).*You choose today's items for one reader's email newsletter.*" }
+    respond:
+      anthropic:
+        tool_use:
+          name: StructuredOutput
+          input: { items: [{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }], repeats: [] }
+        usage: { input_tokens: 750, output_tokens: 30 }
+  - id: digest
+    match:
+      method: POST
+      path: /v1/messages
+      anthropic: { tools_include: [StructuredOutput], prompt_matches: "(?s).*You choose today's items for one reader's email newsletter.*" }
+    respond:
+      anthropic:
+        tool_use:
+          name: StructuredOutput
+          input: { items: [{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }], repeats: [] }
+        usage: { input_tokens: 700, output_tokens: 30 }
+  - id: summary
+    match:
+      method: POST
+      path: /v1/messages
+      anthropic: { tools_include: [StructuredOutput], prompt_matches: "(?s).*You write one entry of a reader's email newsletter.*" }
+    respond:
+      anthropic:
+        tool_use:
+          name: StructuredOutput
+          input:
+            gist: A team that runs coding agents in production explains how it reviews their changes.
+            takeaways:
+              - Each agent works in its own worktree, and a second agent reviews the diff.
+              - Tests written before the change caught more defects than review did.
+            highlights: The checklist every agent now gets.
+        usage: { input_tokens: 800, output_tokens: 90 }
+  - id: check
+    match:
+      method: POST
+      path: /v1/messages
+      anthropic: { tools_include: [StructuredOutput], prompt_matches: '(?s).*You check a newsletter entry against the article or video it summarizes.*' }
+    respond:
+      anthropic:
+        tool_use: { name: StructuredOutput, input: { unsupported: [], missing: [] } }
+        usage: { input_tokens: 900, output_tokens: 10 }
+  - id: revise
+    match:
+      method: POST
+      path: /v1/messages
+      anthropic: { tools_include: [StructuredOutput], prompt_matches: "(?s).*You correct one entry of a reader's email newsletter.*" }
+    respond:
+      anthropic:
+        tool_use:
+          name: StructuredOutput
+          input:
+            gist: A team reviews every change its coding agents make before it merges.
+            takeaways:
+              - A second agent reviews each diff against its issue.
+              - Tests written before the change caught more defects than review of the diff.
+            highlights: The team's checklist for agents.
+        usage: { input_tokens: 1000, output_tokens: 90 }
+  - id: profile
+    match:
+      method: POST
+      path: /v1/messages
+      anthropic: { tools_include: [StructuredOutput], prompt_matches: '(?s).*You help one reader keep the interest profile.*' }
+    respond:
+      anthropic:
+        tool_use: { name: StructuredOutput, input: { suggestions: [] } }

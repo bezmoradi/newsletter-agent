@@ -1,0 +1,11 @@
+name = 'Source news'
+
+[[sources]]
+key = 'healthy'
+type = 'feed'
+url = 'https://feeds.newsletter.test/one.atom'
+
+[[sources]]
+key = 'broken'
+type = 'feed'
+url = 'https://feeds.newsletter.test/two.atom'

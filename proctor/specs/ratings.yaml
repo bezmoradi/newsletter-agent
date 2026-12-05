@@ -1,0 +1,168 @@
+scenarios:
+  - id: RAT-001
+    name: Ratings are read read-only from the Sent folder, and only those of items the owner's digests showed are stored
+    steps:
+      - id: mail-mark
+        do: mail.received
+        expect: { present: [$.last_seq] }
+        save: { mail_mark: $.last_seq }
+      - id: owner-feed
+        do: web.respond
+        as: owner_feed
+        with:
+          route: feed_one
+          answers:
+            - headers: { Content-Type: application/atom+xml }
+              text: >-
+                <feed xmlns="http://www.w3.org/2005/Atom"><title>One</title><id>urn:newsletter-test:one</id>
+                <entry><title>Rated item ${run.id}</title><id>urn:newsletter-test:rated:${run.id}</id>
+                <link href="https://articles.newsletter.test/rated-${run.id}"/><updated>${time.now}</updated></entry></feed>
+        expect: { equal: { $.active: true } }
+        save: { web_mark: $.last_seq }
+      - id: reader-feed
+        do: web.respond
+        as: reader_feed
+        with:
+          route: feed_two
+          answers:
+            - headers: { Content-Type: application/atom+xml }
+              text: >-
+                <feed xmlns="http://www.w3.org/2005/Atom"><title>Two</title><id>urn:newsletter-test:two</id>
+                <entry><title>Shared item ${run.id}</title><id>urn:newsletter-test:shared:${run.id}</id>
+                <link href="https://articles.newsletter.test/shared-${run.id}"/><updated>${time.now}</updated></entry></feed>
+        expect: { equal: { $.active: true } }
+      - id: first-run
+        do: jobs.run
+        with: { job: agent, args: [ratings, "${run.id}-1", run] }
+        expect: { equal: { $.exit_code: 0 } }
+      - id: fetched
+        do: web.received
+        with: { after: "${web_mark}" }
+        expect:
+          any:
+            $.entries:
+              - { route: feed_one, fault: true }
+              - { route: feed_two, fault: true }
+      - id: digests-sent
+        do: mail.received
+        with: { after: "${mail_mark}", where: { $.kind: email } }
+        expect:
+          equal: { $.count: 2 }
+          any:
+            $.entries:
+              - { envelope_to: [owner@newsletter.test], subject: "Rated news: 1 item (${time.today})" }
+              - { envelope_to: [reader@newsletter.test], subject: "Shared news: 1 item (${time.today})" }
+      - id: item-ids
+        do: db.query
+        with:
+          connection: app
+          query: >-
+            SELECT (SELECT CAST(id AS text) FROM items WHERE title = $1) AS rated,
+            (SELECT CAST(id AS text) FROM items WHERE title = $2) AS shared
+          args: ["Rated item ${run.id}", "Shared item ${run.id}"]
+        expect: { equal: { $.row_count: 1 }, present: ["$.rows[0].rated", "$.rows[0].shared"] }
+        save: { rated_id: "$.rows[0].rated", shared_id: "$.rows[0].shared" }
+      - id: ratings-sent
+        do: mail.seed
+        as: ratings
+        with:
+          user: owner@newsletter.test
+          folder: "[Gmail]/Sent Mail"
+          messages:
+            - { from: owner@newsletter.test, to: [owner@newsletter.test], subject: "newsletter-agent feedback more ${rated_id}", text: "Rating ${run.id}", date: "${time.now-1m}" }
+            - { from: owner@newsletter.test, to: [owner@newsletter.test], subject: "newsletter-agent feedback less ${shared_id}", text: "Rating ${run.id}", date: "${time.now-1m}" }
+        expect: { equal: { $.active: true } }
+        save: { imap_mark: $.last_seq }
+      - id: second-run
+        do: jobs.run
+        with: { job: agent, args: [ratings, "${run.id}-2", run] }
+        expect: { equal: { $.exit_code: 0 } }
+      - id: sent-folder-examined
+        do: mail.received
+        with: { after: "${imap_mark}", where: { $.kind: imap, $.user: owner@newsletter.test } }
+        expect:
+          any:
+            $.entries:
+              - { command: EXAMINE, mailbox: "[Gmail]/Sent Mail", status: OK }
+              - { command: SEARCH, status: OK }
+          none:
+            $.entries:
+              - { command: SELECT }
+              - { command: STORE }
+              - { command: APPEND }
+              - { status: "NO" }
+      - id: headers-peeked
+        do: mail.received
+        with: { after: "${imap_mark}", where: { $.kind: imap, $.user: owner@newsletter.test, $.command: FETCH } }
+        expect:
+          equal: { $.count: 1, "$.entries[0].status": OK }
+          matches: { "$.entries[0].args": '.*BODY\.PEEK\[HEADER\.FIELDS \(.*\)\].*' }
+      - id: only-owner-rating
+        do: db.query
+        with:
+          connection: app
+          query: >-
+            SELECT i.title, f.liked FROM feedback f JOIN items i ON i.id = f.item_id
+            WHERE i.title IN ($1, $2) ORDER BY i.title
+          args: ["Rated item ${run.id}", "Shared item ${run.id}"]
+        expect:
+          equal: { $.rows: [{ title: "Rated item ${run.id}", liked: true }] }
+
+  - id: RAT-002
+    name: When Gmail refuses the Sent folder, the run is partial and the owner's footer says the ratings weren't read
+    steps:
+      - id: mail-mark
+        do: mail.received
+        expect: { present: [$.last_seq] }
+        save: { mail_mark: $.last_seq }
+      - id: runs-mark
+        do: db.query
+        with: { connection: app, query: "SELECT coalesce(max(id), 0)::int AS id FROM runs" }
+        expect: { equal: { $.row_count: 1 }, present: ["$.rows[0].id"] }
+        save: { runs_mark: "$.rows[0].id" }
+      - id: feed
+        do: web.respond
+        as: feed
+        with:
+          route: feed_one
+          answers:
+            - headers: { Content-Type: application/atom+xml }
+              text: >-
+                <feed xmlns="http://www.w3.org/2005/Atom"><title>One</title><id>urn:newsletter-test:one</id>
+                <entry><title>Unrated item ${run.id}</title><id>urn:newsletter-test:unrated:${run.id}</id>
+                <link href="https://articles.newsletter.test/unrated-${run.id}"/><updated>${time.now}</updated></entry></feed>
+        expect: { equal: { $.active: true } }
+        save: { web_mark: $.last_seq }
+      - id: sent-folder-refused
+        do: mail.fail
+        as: sent_folder_refused
+        with: { imap: { command: EXAMINE, answer: "NO", text: "[UNAVAILABLE] Try again later ${run.id}" }, times: 1 }
+        expect: { equal: { $.active: true } }
+        save: { imap_mark: $.last_seq }
+      - id: run
+        do: jobs.run
+        with: { job: agent, args: [ratings-down, "${run.id}", run] }
+        expect: { equal: { $.exit_code: 0 } }
+      - id: fetched
+        do: web.received
+        with: { after: "${web_mark}", where: { $.route: feed_one } }
+        expect: { equal: { $.count: 1, "$.entries[0].fault": true } }
+      - id: refused
+        do: mail.received
+        with: { after: "${imap_mark}", where: { $.kind: imap, $.command: EXAMINE } }
+        expect:
+          equal: { $.count: 1, "$.entries[0].status": "NO", "$.entries[0].fault": true }
+      - id: footer
+        do: mail.received
+        with: { after: "${mail_mark}", where: { $.kind: email, $.envelope_to: { contains: owner@newsletter.test } } }
+        expect:
+          equal: { $.count: 1, "$.entries[0].subject": "Unrated news: 1 item (${time.today})" }
+          contains:
+            "$.entries[0].text": "Unrated item ${run.id}"
+          matches:
+            "$.entries[0].text": "(?s).*\nYour ratings couldn't be read from Gmail this run: error: IMAP EXAMINE answered NO: .*UNAVAILABLE.*"
+      - id: run-partial
+        do: db.query
+        with: { connection: app, query: "SELECT status FROM runs WHERE id > $1 ORDER BY id", args: ["${runs_mark}"] }
+        expect:
+          equal: { $.rows: [{ status: partial }] }

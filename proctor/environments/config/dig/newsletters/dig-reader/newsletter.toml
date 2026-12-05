@@ -1,0 +1,6 @@
+name = 'Reader digest'
+
+[[sources]]
+key = 'two'
+type = 'feed'
+url = 'https://feeds.newsletter.test/two.atom'

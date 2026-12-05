@@ -299,11 +299,16 @@ newsletter-agent/
   .github/workflows/          the pipeline: pull-requests.yml (PR hygiene) and ci.yml;
                               claude.yml and claude-code-review.yml for Claude's GitHub app;
                               workflow-guard.yml for changes to the files that define checks;
-                              audit.yml, the weekly vulnerability audit
+                              audit.yml, the weekly vulnerability audit; proctor.yml, the
+                              end-to-end specifications (section 14)
   .github/zizmor.yml          the workflow finding accepted on purpose, for claude.yml and
                               workflow-guard.yml (REQ-59)
+  .github/CODEOWNERS          the owner of proctor/, .github/ and the files Proctor's
+                              authoritative run takes from the base commit
   scripts/                    check_no_comments.py and check_no_tests.py, sharing repository.py;
                               check_review_workflow.py, which keeps Claude review read-only
+  proctor/                    Proctor's end-to-end specifications, the scripts that start
+                              their environment, and the fakes' route files (section 14)
   .pre-commit-config.yaml     the same checks, on each commit and push
   .gitleaks.toml              the secret scan's extra rule for the Claude token
   .squawk.toml                the migration rules that don't fit this project, switched off
@@ -795,6 +800,7 @@ A new push to a pull request cancels the run it replaces; runs on `main` aren't 
 | Links | The same | `lychee`, offline, finds a link in a Markdown file to a missing file or heading. Web links aren't checked, because sites being down would fail unrelated pull requests |
 | Claude review (REQ-44, REQ-45, REQ-64) | `claude-code-review.yml`, on every pull request: opened, pushed to, reopened, marked ready or labeled | Claude lists any blocking problem, and every problem it finds blocks; any inline comment is posted during the review; or Claude returns no verdict. While `review-override` is on the pull request and was added after the head commit was pushed, it passes without a review; a later push is reviewed again. Adding another label repeats Claude's last verdict on that commit instead of reviewing it again |
 | Workflow guard | `workflow-guard.yml`, on `pull_request_target`: it runs `main`'s copy of itself, so a pull request can't change it | The pull request changes a file that defines the checks: anything under `.github/` or `scripts/`, or `.gitleaks.toml`, `.squawk.toml` or `.pre-commit-config.yaml`, counting a renamed file by its old name too. It also fails when GitHub lists fewer files than the pull request changes, as its files API stops at 3,000, and when an API call fails. It passes such a pull request while `review-override` is on it and was added after the head commit was pushed; a later push needs the label removed and added again. It reads only the pull request's changed files, labels and events, its head commit's workflow runs, and the event that started it; it checks out nothing, and has read-only permissions (`actions: read` and `pull-requests: read`), which is why zizmor's `dangerous-triggers` audit is ignored for it in `.github/zizmor.yml` (REQ-59) |
+| Proctor verdict | `proctor.yml`, on every pull request and every push to `main` | The image built from the tested commit fails a Proctor specification in `proctor/` (section 14), Proctor refuses the specifications or the environment, or any of the workflow's jobs didn't succeed, a skipped or cancelled one included: the run is authoritative, with the environment from the base commit, and `proctor report verdict --proof job_container` accepts only a passing authoritative report of this commit in which every proof the drivers report is proven, so its jobs ran in the image the build job built. TOOL-001 fails on purpose until the race it shows is fixed, so this check stays red until then |
 | Secrets (REQ-39) | The same | gitleaks finds a secret in any commit of what is being checked: the pull request's merge result or `main`, with their whole history. Other branches aren't scanned, so a bad branch can't fail every pull request; gitleaks' default, `--all`, would scan them |
 
 - **The weekly audit.** `audit.yml` runs `uv audit` every Monday at 06:00 UTC, and on demand, so a vulnerability published while no pull request is open still shows up; GitHub emails you when it fails. It isn't a required check, because it doesn't run on pull requests. Dependabot alerts are a repository setting, separate from this.
@@ -887,7 +893,7 @@ Checked on the Pi on 2026-10-30.
 
 ## 14. Verification
 
-The project has no unit or integration tests, by the owner's rule. On 2026-10-30, these checks ran with the real program, using Claude Haiku 5.5 and fake Gmail credentials:
+The project has no unit or integration tests, by the owner's rule. Since 2026-12-04 the real program is also checked end to end by [Proctor](https://github.com/bezmoradi/proctor) specifications in `proctor/`, which `CLAUDE.md` says how to run. Each scenario runs the image built from the tested commit, once or more, against Postgres and fakes of the feeds and pages, Google, Gmail's SMTP and IMAP and the Claude API, and reads the emails sent, the requests each fake got and the database: digests per newsletter with owner-only links and footer, nothing new, the fallback digest, reruns, the run lock, a rejected Claude token, a refused send, a failing source, skipped entries, ratings, likes, web search links, injected titles, a rewritten summary, an unexpected tool, `check` and `notify-failure`. The agent's containers sit on internal networks, so it can't reach a real service, and `proctor-spy` in front of Claude Code shows that no secret reaches it. TOOL-001 fails: when Claude Code offers a tool besides `StructuredOutput`, the session's prompt reaches the model before `llm.structured` reads the init message and fails closed. On 2026-10-30, these checks ran with the real program, using Claude Haiku 5.5 and fake Gmail credentials:
 
 - **On the Mac, in the real image against a local Postgres:**
   - A full run collected 23 sources, stored 2,605 baseline and 87 new items, and scored 12. It wrote a digest that rendered correctly. Sending failed as expected and was recorded, and the run ended `partial` with exit 0. The standard-library feed parser gave the same counts as `feedparser` had.
