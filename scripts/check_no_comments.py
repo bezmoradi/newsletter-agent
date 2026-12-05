@@ -6,6 +6,7 @@ decision. Run it from the repository root: `python3 scripts/check_no_comments.py
 """
 
 import io
+import json
 import re
 import sys
 import tokenize
@@ -41,6 +42,15 @@ def hash_comments(text: str) -> list[int]:
         for number, line in enumerate(text.splitlines(), 1)
         if any(match.group() == "#" for match in HASH_TOKEN.finditer(line))
     ]
+
+
+def json_comments(text: str) -> list[int]:
+    """JSON has no comments, so a file that doesn't parse fails where parsing stopped."""
+    try:
+        json.loads(text)
+    except json.JSONDecodeError as error:
+        return [error.lineno]
+    return []
 
 
 def shell_comments(text: str) -> list[int]:
@@ -79,6 +89,7 @@ BY_SUFFIX: dict[str, Check] = {
     ".sql": sql_comments,
     ".yaml": hash_comments,
     ".yml": hash_comments,
+    ".json": json_comments,
     ".conf": hash_comments,
     ".sh": shell_comments,
     ".service": systemd_comments,
