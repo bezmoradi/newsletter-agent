@@ -54,3 +54,16 @@
     - file: src/newsletter_agent/run.py
       find: "        if not locked:\n"
       replace: "        if not locked and False:\n"
+- id: M-09
+  title: The failure email goes to every newsletter's recipient, not only the owner
+  killed_by: [FAIL-001]
+  edits:
+    - file: src/newsletter_agent/mail.py
+      find: "def notify_failure(settings: MailSettings, reason: str) -> bool:"
+      replace: "def notify_failure(settings: MailSettings, reason: str, to: str | None = None) -> bool:"
+    - file: src/newsletter_agent/mail.py
+      find: "send(render_failure(reason, date.today()), settings, settings.smtp_username)"
+      replace: "send(render_failure(reason, date.today()), settings, to or settings.smtp_username)"
+    - file: src/newsletter_agent/run.py
+      find: "and mail.notify_failure(\n            settings.mail, error or \"unknown error\"\n        )"
+      replace: "and all(\n            [\n                mail.notify_failure(settings.mail, error or \"unknown error\", to=n.recipient)\n                for n in settings.newsletters\n            ]\n        )"
