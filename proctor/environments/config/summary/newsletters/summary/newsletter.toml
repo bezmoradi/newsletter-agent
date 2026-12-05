@@ -1,0 +1,6 @@
+name = 'Checked news'
+
+[[sources]]
+key = 'one'
+type = 'feed'
+url = 'https://feeds.newsletter.test/one.atom'

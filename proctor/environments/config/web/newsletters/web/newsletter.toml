@@ -1,0 +1,6 @@
+name = 'Searched news'
+
+[[sources]]
+key = 'search'
+type = 'web_search'
+queries = ['coding agents in production']

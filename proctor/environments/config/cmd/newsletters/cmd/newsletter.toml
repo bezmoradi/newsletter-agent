@@ -1,0 +1,15 @@
+name = 'Checked setup'
+
+[[sources]]
+key = 'one'
+type = 'feed'
+url = 'https://feeds.newsletter.test/one.atom'
+
+[[sources]]
+key = 'search'
+type = 'web_search'
+queries = ['coding agents in production']
+
+[[sources]]
+key = 'likes'
+type = 'youtube_likes'

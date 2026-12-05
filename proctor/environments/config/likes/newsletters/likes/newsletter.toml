@@ -1,0 +1,5 @@
+name = 'Liked news'
+
+[[sources]]
+key = 'likes'
+type = 'youtube_likes'

@@ -1,0 +1,6 @@
+specifications:
+  - { id: digests, path: specs/digests.yaml, split: scenarios }
+  - { id: failures, path: specs/failures.yaml, split: scenarios }
+  - { id: sources, path: specs/sources.yaml, split: scenarios }
+  - { id: ratings, path: specs/ratings.yaml, split: scenarios }
+  - { id: commands, path: specs/commands.yaml, split: scenarios }

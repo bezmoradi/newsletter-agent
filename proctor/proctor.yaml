@@ -1,0 +1,76 @@
+project: newsletter-agent
+manifest: manifest.yaml
+protected_paths: [compose.yaml, db/init-agent.sql]
+protected_owners: ["@bezmoradi"]
+requires:
+  proctor: "0.8"
+  features:
+    - app_logs
+    - compose
+    - compose.outputs
+    - environment
+    - environment.checkout
+    - environment.name
+    - environment.prepare
+    - environment.shared_dir
+    - fake
+    - fake.file
+    - fake.received
+    - manifest.split
+    - matchers.at_least
+    - matchers.contains_lists
+    - matchers.excludes
+    - matchers.matches
+    - matchers.value_claims
+    - mutate
+    - mutate.environment
+    - paths.negative_indexes
+    - postgres.timeout
+    - references.time
+    - relations
+    - run.instances
+    - sim.modes
+    - spy
+    - spy.jsonl
+environment:
+  name: proctor-nl
+  prepare: env/prepare.sh
+  up: env/up.sh
+  down: env/down.sh
+  instances: { max: 2 }
+  parallel_safe: true
+mutation:
+  mutants: mutants.yaml
+time_limits:
+  max_call: 4m
+app_logs: {}
+secrets: [smtp_password, database_password, claude_token, youtube_key, youtube_client_secret, youtube_refresh_token]
+drivers:
+  jobs:
+    official: compose
+    policy:
+      jobs:
+        agent: { service: agent, kind: act, targets: [newsletter], extra_args: 5, timeout: 4m, outputs: [/spy] }
+        agent-extra-tool: { service: agent, args: [--extra-tool], kind: act, targets: [newsletter], extra_args: 3, timeout: 4m, outputs: [/spy] }
+        agent-pair: { service: agent, args: [--pair], kind: act, targets: [newsletter], extra_args: 3, timeout: 4m, outputs: [/spy] }
+  db:
+    official: postgres
+    policy:
+      connections:
+        app:
+          schemas: [public]
+          objects: [runs, sources, items, item_content, assessments, digests, digest_items, feedback, profile_suggestions]
+          timeout: 10s
+  web: { official: fake, policy: { mode: http, file: environments/sims/web.yaml } }
+  llm: { official: fake, policy: { mode: http, file: environments/sims/llm.yaml } }
+  mail: { official: fake, policy: { mode: mail, file: environments/sims/mail.yaml } }
+  spy: { official: fake, policy: { mode: spy } }
+relations:
+  - act: { driver: jobs, target: newsletter }
+    shows:
+      - { driver: db, target: app }
+      - { driver: mail, target: smtp }
+      - { driver: mail, target: imap }
+      - { driver: web, target: routes }
+      - { driver: llm, target: routes }
+      - { driver: spy, target: execs }

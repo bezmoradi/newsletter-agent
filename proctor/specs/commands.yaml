@@ -1,0 +1,85 @@
+scenarios:
+  - id: CMD-001
+    name: check signs in to every service the configuration uses, through the fakes, and reports each as ok
+    steps:
+      - id: web-mark
+        do: web.received
+        expect: { present: [$.last_seq] }
+        save: { web_mark: $.last_seq }
+      - id: llm-mark
+        do: llm.received
+        expect: { present: [$.last_seq] }
+        save: { llm_mark: $.last_seq }
+      - id: imap-mark
+        do: mail.received
+        expect: { present: [$.last_seq] }
+        save: { imap_mark: $.last_seq }
+      - id: check
+        do: jobs.run
+        with: { job: agent, args: [cmd, "${run.id}", check] }
+        expect:
+          equal: { $.exit_code: 0 }
+          contains:
+            $.stdout_text:
+              - "ok   newsletter cmd: \"Checked setup\"; 3 enabled sources; 0 YouTube and 1 web search terms; threshold 6; sent to SMTP_USERNAME (you)\n"
+              - "ok   db: connected; 0 pending migration(s)\n"
+              - "ok   smtp: signed in to smtp.gmail.com\n"
+              - "ok   imap: read the Sent folder on imap.gmail.com; "
+              - "ok   youtube: the API key works\n"
+              - "ok   likes: signed in; 0 likes in the last 30 days\n"
+              - "ok   claude claude-opus-5-5: answered; tools offered ['StructuredOutput']; usage 12 input and 5 output tokens\n"
+              - "ok   websearch claude-opus-5-5: searched; tools offered "
+              - "; returned 0 links for 'artificial intelligence'\n"
+          matches:
+            $.stdout_text: '(?s)ok   config: revision [0-9a-f]{40}; 1 newsletter\(s\); .*'
+          excludes:
+            $.stdout_text: FAIL
+      - id: google-called
+        do: web.received
+        with: { after: "${web_mark}" }
+        expect:
+          equal: { $.unmatched: 0 }
+          any:
+            $.entries:
+              - { route: youtube_channels, status: 200, headers.x-goog-api-key: ["[redacted]"] }
+              - { route: google_token, status: 200 }
+              - { route: youtube_likes, status: 200 }
+      - id: model-called
+        do: llm.received
+        with: { after: "${llm_mark}" }
+        expect:
+          equal: { $.count: 2, $.unmatched: 0 }
+          any:
+            $.entries:
+              - { route: check_ok, status: 200 }
+              - { route: search, status: 200 }
+      - id: mailbox-read
+        do: mail.received
+        with: { after: "${imap_mark}", where: { $.kind: imap, $.user: owner@newsletter.test } }
+        expect:
+          any:
+            $.entries:
+              - { command: EXAMINE, mailbox: "[Gmail]/Sent Mail", status: OK }
+
+  - id: CMD-002
+    name: notify-failure emails the owner that the scheduled run died
+    steps:
+      - id: mail-mark
+        do: mail.received
+        expect: { present: [$.last_seq] }
+        save: { mail_mark: $.last_seq }
+      - id: notify
+        do: jobs.run
+        with: { job: agent, args: [cmd, "${run.id}", notify-failure] }
+        expect: { equal: { $.exit_code: 0 } }
+      - id: failure-email
+        do: mail.received
+        with: { after: "${mail_mark}", where: { $.kind: email } }
+        expect:
+          equal:
+            $.count: 1
+            "$.entries[0].auth_user": owner@newsletter.test
+            "$.entries[0].envelope_to": [owner@newsletter.test]
+            "$.entries[0].subject": "Newsletter agent failed (${time.today})"
+          contains:
+            "$.entries[0].text": "Reason: the scheduled run stopped before it could report: it crashed, timed out or its container didn't start"

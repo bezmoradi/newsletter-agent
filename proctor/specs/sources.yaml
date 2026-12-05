@@ -1,0 +1,253 @@
+scenarios:
+  - id: SRC-001
+    name: A feed that fails three runs in a row fails only itself, and the owner's footer names it
+    steps:
+      - id: mail-mark
+        do: mail.received
+        expect: { present: [$.last_seq] }
+        save: { mail_mark: $.last_seq }
+      - id: runs-mark
+        do: db.query
+        with: { connection: app, query: "SELECT coalesce(max(id), 0)::int AS id FROM runs" }
+        expect: { equal: { $.row_count: 1 }, present: ["$.rows[0].id"] }
+        save: { runs_mark: "$.rows[0].id" }
+      - id: broken-feed
+        do: web.fail
+        as: broken_feed
+        with: { route: feed_two, status: 500, text: "upstream down ${run.id}", times: 3 }
+        expect: { equal: { $.active: true } }
+        save: { web_mark: $.last_seq }
+      - id: healthy-feed
+        do: web.respond
+        as: healthy_feed
+        with:
+          route: feed_one
+          answers:
+            - headers: { Content-Type: application/atom+xml }
+              text: '<feed xmlns="http://www.w3.org/2005/Atom"><title>One</title><id>urn:newsletter-test:one:${run.id}</id></feed>'
+            - headers: { Content-Type: application/atom+xml }
+              text: '<feed xmlns="http://www.w3.org/2005/Atom"><title>One</title><id>urn:newsletter-test:one:${run.id}</id></feed>'
+            - headers: { Content-Type: application/atom+xml }
+              text: >-
+                <feed xmlns="http://www.w3.org/2005/Atom"><title>One</title><id>urn:newsletter-test:one</id>
+                <entry><title>Healthy source ${run.id}</title><id>urn:newsletter-test:sources:${run.id}</id>
+                <link href="https://articles.newsletter.test/sources-${run.id}"/><updated>${time.now}</updated></entry></feed>
+        expect: { equal: { $.active: true } }
+      - id: first-run
+        do: jobs.run
+        with: { job: agent, args: [sources, "${run.id}-1", run] }
+        expect: { equal: { $.exit_code: 0 } }
+      - id: second-run
+        do: jobs.run
+        with: { job: agent, args: [sources, "${run.id}-2", run] }
+        expect: { equal: { $.exit_code: 0 } }
+      - id: third-run
+        do: jobs.run
+        with: { job: agent, args: [sources, "${run.id}-3", run] }
+        expect: { equal: { $.exit_code: 0 } }
+      - id: fetched
+        do: web.received
+        with: { after: "${web_mark}" }
+        expect:
+          equal: { $.unmatched: 0 }
+          count:
+            $.entries:
+              - { is: 3, where: { route: feed_two, status: 500, fault: true } }
+              - { is: 3, where: { route: feed_one, status: 200, fault: true } }
+      - id: footer
+        do: mail.received
+        with: { after: "${mail_mark}", where: { $.kind: email, $.envelope_to: { contains: owner@newsletter.test } } }
+        expect:
+          equal: { $.count: 1, "$.entries[0].subject": "Source news: 1 item (${time.today})" }
+          contains:
+            "$.entries[0].text": "Healthy source ${run.id}"
+          matches:
+            "$.entries[0].text": '(?s).*\n--\nRuns since the last digest: [0-9]+ \([0-9]+ partial, [0-9]+ failed\)\. Claude token: [0-9]+ days left\.\nFailing for 3 or more runs: broken \(FetchError: HTTP 500 from \[link removed\]\)\n.*'
+      - id: sources-recorded
+        do: db.query
+        with:
+          connection: app
+          query: >-
+            SELECT s.key, s.consecutive_failures, s.last_error FROM sources s
+            WHERE s.newsletter = 'sources' AND EXISTS (SELECT 1 FROM items i WHERE i.source_id = s.id AND i.title = $1)
+            UNION ALL SELECT s.key, s.consecutive_failures, s.last_error FROM sources s
+            WHERE s.newsletter = 'sources' AND s.key = 'broken' ORDER BY 1
+          args: ["Healthy source ${run.id}"]
+        expect:
+          equal:
+            $.rows:
+              - { key: broken, consecutive_failures: 3, last_error: "FetchError: HTTP 500 from https://feeds.newsletter.test/two.atom" }
+              - { key: healthy, consecutive_failures: 0, last_error: null }
+      - id: runs-partial
+        do: db.query
+        with: { connection: app, query: "SELECT status FROM runs WHERE id > $1 ORDER BY id", args: ["${runs_mark}"] }
+        expect:
+          equal: { $.rows: [{ status: partial }, { status: partial }, { status: partial }] }
+
+  - id: SRC-002
+    name: Entries with a non-Latin title, a non-web link or an over-long URL are skipped, and the rest are stored
+    steps:
+      - id: feed
+        do: web.respond
+        as: feed
+        with:
+          route: feed_one
+          answers:
+            - headers: { Content-Type: application/atom+xml }
+              text: >-
+                <feed xmlns="http://www.w3.org/2005/Atom"><title>One</title><id>urn:newsletter-test:one</id>
+                <entry><title>编程代理在生产环境中的实践与经验总结 ${run.id}</title><id>urn:newsletter-test:cjk:${run.id}</id>
+                <link href="https://articles.newsletter.test/cjk-${run.id}"/><updated>${time.now}</updated></entry>
+                <entry><title>Over FTP ${run.id}</title><id>urn:newsletter-test:ftp:${run.id}</id>
+                <link href="ftp://articles.newsletter.test/ftp-${run.id}"/><updated>${time.now}</updated></entry>
+                <entry><title>Very long link ${run.id}</title><id>urn:newsletter-test:long:${run.id}</id>
+                <link href="https://articles.newsletter.test/long-${run.id}-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"/><updated>${time.now}</updated></entry>
+                <entry><title>Kept entry ${run.id}</title><id>urn:newsletter-test:kept:${run.id}</id>
+                <link href="https://articles.newsletter.test/kept-${run.id}"/><updated>${time.now}</updated></entry></feed>
+        expect: { equal: { $.active: true } }
+        save: { web_mark: $.last_seq }
+      - id: run
+        do: jobs.run
+        with: { job: agent, args: [skip, "${run.id}", run] }
+        expect: { equal: { $.exit_code: 0 } }
+      - id: fetched
+        do: web.received
+        with: { after: "${web_mark}", where: { $.route: feed_one } }
+        expect: { equal: { $.count: 1, "$.entries[0].fault": true } }
+      - id: only-the-kept-entry
+        do: db.query
+        with:
+          connection: app
+          query: SELECT title, url, state FROM items WHERE newsletter = 'skip' AND (title LIKE $1 OR url LIKE $1)
+          args: ["%${run.id}%"]
+        expect:
+          equal:
+            $.rows: [{ title: "Kept entry ${run.id}", url: "https://articles.newsletter.test/kept-${run.id}", state: assessed }]
+
+  - id: WEB-001
+    name: Web search keeps only plain links on public hosts at port 443, and the digest uses them
+    steps:
+      - id: mail-mark
+        do: mail.received
+        expect: { present: [$.last_seq] }
+        save: { mail_mark: $.last_seq }
+      - id: web-mark
+        do: web.received
+        expect: { present: [$.last_seq] }
+        save: { web_mark: $.last_seq }
+      - id: search-results
+        do: llm.respond
+        as: search_results
+        with:
+          route: search
+          answers:
+            - anthropic:
+                tool_use:
+                  name: StructuredOutput
+                  input:
+                    results:
+                      - { url: "https://articles.newsletter.test/web-${run.id}", title: "Searched article ${run.id}", published: "" }
+                      - { url: "https://reader:hunter2@articles.newsletter.test/creds-${run.id}", title: "With credentials ${run.id}", published: "" }
+                      - { url: "https://10.20.30.40/private-${run.id}", title: "Private address ${run.id}", published: "" }
+                      - { url: "https://articles.newsletter.test:8443/port-${run.id}", title: "Other port ${run.id}", published: "" }
+                      - { url: "javascript:alert('${run.id}')", title: "Script link ${run.id}", published: "" }
+                      - { url: "https://unknown.newsletter.test/dns-${run.id}", title: "Unknown host ${run.id}", published: "" }
+        expect: { equal: { $.active: true } }
+        save: { llm_mark: $.last_seq }
+      - id: run
+        do: jobs.run
+        with: { job: agent, args: [web, "${run.id}", run] }
+        expect: { equal: { $.exit_code: 0 } }
+      - id: searched
+        do: llm.received
+        with: { after: "${llm_mark}", where: { $.route: search } }
+        expect:
+          equal: { $.count: 1, "$.entries[0].fault": true }
+          contains:
+            "$.entries[0].body.messages[0].content": "<topic>coding agents in production</topic>"
+      - id: only-the-public-link
+        do: db.query
+        with:
+          connection: app
+          query: SELECT title, url, publisher, array_to_json(search_terms) AS search_terms FROM items WHERE newsletter = 'web' AND (title LIKE $1 OR url LIKE $1)
+          args: ["%${run.id}%"]
+        expect:
+          equal:
+            $.rows:
+              - { title: "Searched article ${run.id}", url: "https://articles.newsletter.test/web-${run.id}", publisher: articles.newsletter.test, search_terms: [coding agents in production] }
+      - id: page-fetched
+        do: web.received
+        with: { after: "${web_mark}", where: { $.route: article } }
+        expect:
+          equal: { $.count: 1, "$.entries[0].path": "/web-${run.id}", "$.entries[0].tls": true }
+      - id: digest
+        do: mail.received
+        with: { after: "${mail_mark}", where: { $.kind: email, $.envelope_to: { contains: owner@newsletter.test } } }
+        expect:
+          equal: { $.count: 1, "$.entries[0].subject": "Searched news: 1 item (${time.today})" }
+          contains: { "$.entries[0].text": "https://articles.newsletter.test/web-${run.id}" }
+          excludes: { "$.entries[0].text": [hunter2, 10.20.30.40, "8443", javascript] }
+
+  - id: LIKE-001
+    name: YouTube likes are read with a refreshed token, count as ratings once on topic, and stay out of the digest
+    steps:
+      - id: mail-mark
+        do: mail.received
+        expect: { present: [$.last_seq] }
+        save: { mail_mark: $.last_seq }
+      - id: llm-mark
+        do: llm.received
+        expect: { present: [$.last_seq] }
+        save: { llm_mark: $.last_seq }
+      - id: liked
+        do: web.respond
+        as: liked
+        with:
+          route: youtube_likes
+          answers:
+            - json:
+                items:
+                  - snippet:
+                      publishedAt: "${time.now-1h}"
+                      title: "Liked talk ${run.id}"
+                      description: A talk about agents that review agents.
+                      videoOwnerChannelId: UCnewsletterproctorprobe
+                      resourceId: { kind: youtube#video, videoId: PrctrLike01 }
+                    contentDetails: { videoId: PrctrLike01, videoPublishedAt: "${time.now-2d}" }
+        expect: { equal: { $.active: true } }
+        save: { web_mark: $.last_seq }
+      - id: run
+        do: jobs.run
+        with: { job: agent, args: [likes, "${run.id}", run] }
+        expect: { equal: { $.exit_code: 0 } }
+      - id: token-refreshed
+        do: web.received
+        with: { after: "${web_mark}", where: { $.route: google_token } }
+        expect:
+          equal: { $.count: 1, "$.entries[0].tls": true }
+          contains: { "$.entries[0].body_text": grant_type=refresh_token }
+      - id: likes-read
+        do: web.received
+        with: { after: "${web_mark}", where: { $.route: youtube_likes } }
+        expect:
+          equal: { $.count: 1, "$.entries[0].fault": true, "$.entries[0].query.part": ["snippet,contentDetails"] }
+      - id: title-scored
+        do: llm.received
+        with: { after: "${llm_mark}" }
+        expect:
+          equal: { $.count: 1, "$.entries[0].route": triage }
+          contains: { "$.entries[0].body.messages[0].content": "Liked talk ${run.id}" }
+      - id: stored-as-rating
+        do: db.query
+        with:
+          connection: app
+          query: >-
+            SELECT i.state, i.title_score, f.liked, f.message_id FROM items i JOIN feedback f ON f.item_id = i.id
+            WHERE i.newsletter = 'likes' AND i.title = $1
+          args: ["Liked talk ${run.id}"]
+        expect:
+          equal: { $.rows: [{ state: baseline, title_score: 8, liked: true, message_id: "youtube-like:PrctrLike01" }] }
+      - id: no-digest
+        do: mail.received
+        with: { after: "${mail_mark}", where: { $.kind: email } }
+        expect: { equal: { $.count: 0 } }

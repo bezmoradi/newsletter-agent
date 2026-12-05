@@ -1,0 +1,56 @@
+- id: M-01
+  title: A reader's digest gets the owner's rating links and health footer
+  killed_by: [DIG-001]
+  edits:
+    - file: src/newsletter_agent/steps.py
+      find: "feedback_to=settings.mail.smtp_username if owner else None,"
+      replace: "feedback_to=settings.mail.smtp_username,"
+- id: M-02
+  title: The secrets stay in the environment Claude Code inherits
+  killed_by: [DIG-001]
+  edits:
+    - file: src/newsletter_agent/settings.py
+      find: "return {name: environ.pop(name, None) or None for name in names}"
+      replace: "return {name: environ.get(name) or None for name in names}"
+- id: M-03
+  title: Item tags in fetched text are no longer escaped in prompts
+  killed_by: [INJ-001]
+  edits:
+    - file: src/newsletter_agent/text.py
+      find: "return _FENCED_TAG.sub(r\"&lt;\\1\\2\", value)"
+      replace: "return value"
+- id: M-04
+  title: Web search links with credentials are kept
+  killed_by: [WEB-001]
+  edits:
+    - file: src/newsletter_agent/sources/web_search.py
+      find: "if parts.username is not None or parts.password is not None:"
+      replace: "if False:"
+- id: M-05
+  title: A source shows as failing only after four failed runs
+  killed_by: [SRC-001]
+  edits:
+    - file: src/newsletter_agent/store.py
+      find: "consecutive_failures >= 3 order by key"
+      replace: "consecutive_failures >= 4 order by key"
+- id: M-06
+  title: A rating of any newsletter's item is stored, not only the owner's
+  killed_by: [RAT-001]
+  edits:
+    - file: src/newsletter_agent/store.py
+      find: "and (d.included or d.reason = %s) and i.newsletter = any(%s) "
+      replace: "and (d.included or d.reason = %s) and (i.newsletter = any(%s) or true) "
+- id: M-07
+  title: The Sent folder is opened read-write
+  killed_by: [RAT-001]
+  edits:
+    - file: src/newsletter_agent/mail.py
+      find: "_ok(imap.select(_sent_folder(imap), readonly=True), \"EXAMINE\")"
+      replace: "_ok(imap.select(_sent_folder(imap), readonly=False), \"EXAMINE\")"
+- id: M-08
+  title: A run ignores the lock another run holds
+  killed_by: [CON-001]
+  edits:
+    - file: src/newsletter_agent/run.py
+      find: "        if not locked:\n"
+      replace: "        if not locked and False:\n"
