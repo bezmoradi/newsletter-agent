@@ -10,14 +10,69 @@ on:
 permissions: {}
 
 concurrency:
-  group: proctor-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  group: proctor-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
 env:
-  PROCTOR_VERSION: 0.8.0
-  PROCTOR_SHA256: ffeb86adb7626c6ab4a5e3998ebc3413ae210f5028aabc13aa5cf1fd8d3bc55d
+  PROCTOR_SERIES: "0.8"
+  OWNER: bezmoradi
 
 jobs:
+  approval:
+    name: Proctor approval
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      approved_head: ${{ steps.approval.outputs.approved_head }}
+      changes: ${{ steps.approval.outputs.changes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
+          persist-credentials: false
+      - name: Set up Proctor
+        id: proctor
+        uses: bezmoradi/proctor/actions/setup-proctor@caacb8423cd82d7da054ef8c11df8493974104e6
+        with:
+          version: ${{ env.PROCTOR_SERIES }}
+      - name: Count the protected changes and decide whether the owner approved them, running nothing from the commits
+        id: approval
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PROCTOR_BIN: ${{ steps.proctor.outputs.bin }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            push)
+              "$PROCTOR_BIN/proctor" diff --github-event --config proctor/proctor.yaml --json > "$RUNNER_TEMP/diff.json"
+              changes=$(jq -e '.protected_changes | numbers' "$RUNNER_TEMP/diff.json")
+              echo "A push to main is a merged pull request: main takes changes only through pull requests that passed Proctor verdict and the Workflow guard."
+              approved_head=$GITHUB_SHA
+              ;;
+            pull_request)
+              "$PROCTOR_BIN/proctor" ci approval --config proctor/proctor.yaml --label review-override --owner "$OWNER" > "$RUNNER_TEMP/approval.json"
+              jq . "$RUNNER_TEMP/approval.json"
+              changes=$(jq -e '.protected_changes | numbers' "$RUNNER_TEMP/approval.json")
+              approved_head=$(jq -r '.approved_head // empty' "$RUNNER_TEMP/approval.json")
+              ;;
+            *)
+              echo "::error::The workflow doesn't handle the $GITHUB_EVENT_NAME event."
+              exit 1
+              ;;
+          esac
+          echo "$changes protected change(s); approved head: ${approved_head:-none}"
+          {
+            echo "changes=$changes"
+            echo "approved_head=$approved_head"
+          } >> "$GITHUB_OUTPUT"
+
   build:
     name: Proctor build
     runs-on: ubuntu-24.04
@@ -25,32 +80,34 @@ jobs:
     permissions:
       contents: read
     outputs:
-      digest: ${{ steps.image.outputs.digest }}
+      digest: ${{ steps.subject.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Build the agent image from the tested commit
-        id: image
+        id: subject
         run: |
           docker build --build-arg "REVISION=$GITHUB_SHA" --tag proctor-nl-agent:tested .
           docker save proctor-nl-agent:tested -o "$RUNNER_TEMP/image.tar"
           echo "digest=$(docker image inspect --format '{{.Id}}' proctor-nl-agent:tested)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: proctor-image
+          name: proctor-subject
           path: ${{ runner.temp }}/image.tar
           retention-days: 1
           if-no-files-found: error
 
   verify:
     name: Proctor run
-    needs: build
+    needs: [approval, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
       id-token: write
+    outputs:
+      proctor-version: ${{ steps.proctor.outputs.version }}
     steps:
       - name: Check that the runner meets the environment's needs
         run: |
@@ -69,42 +126,47 @@ jobs:
           persist-credentials: false
       - name: Set up Proctor
         id: proctor
-        uses: bezmoradi/proctor/actions/setup-proctor@d4040c5d534aa25d4a7ff024a2d7d3f18885fa7a
+        uses: bezmoradi/proctor/actions/setup-proctor@caacb8423cd82d7da054ef8c11df8493974104e6
         with:
-          version: ${{ env.PROCTOR_VERSION }}
-          sha256: ${{ env.PROCTOR_SHA256 }}
+          version: ${{ env.PROCTOR_SERIES }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: proctor-image
-          path: ${{ runner.temp }}/image
+          name: proctor-subject
+          path: ${{ runner.temp }}/subject
       - name: Load the agent image the build job built
         env:
           BUILT: ${{ needs.build.outputs.digest }}
         run: |
-          docker load -i "$RUNNER_TEMP/image/image.tar"
-          rm -f "$RUNNER_TEMP/image/image.tar"
+          docker load -i "$RUNNER_TEMP/subject/image.tar"
+          rm -f "$RUNNER_TEMP/subject/image.tar"
           test "$(docker image inspect --format '{{.Id}}' proctor-nl-agent:tested)" = "$BUILT"
       - name: Run the specifications against the base commit's environment
         env:
-          PROCTOR_BIN: ${{ steps.proctor.outputs.bin }}
           GITHUB_TOKEN: ${{ github.token }}
+          PROCTOR_BIN: ${{ steps.proctor.outputs.bin }}
+          APPROVED_HEAD: ${{ needs.approval.outputs.approved_head }}
           BUILT: ${{ needs.build.outputs.digest }}
         run: |
+          set --
+          if [ -n "$APPROVED_HEAD" ]; then
+            set -- --approved-head "$APPROVED_HEAD"
+          fi
           "$PROCTOR_BIN/proctor" run --authoritative --github-event --base-environment --config proctor/proctor.yaml --no-progress \
             --environment-var NL_IMAGE=proctor-nl-agent:tested --environment-var "NL_BUILT_DIGEST=$BUILT" \
             --environment-var "PROCTOR_LINUX_BIN=$PROCTOR_BIN" \
-            --report "$RUNNER_TEMP/report-$GITHUB_RUN_ATTEMPT.json"
+            --report "$RUNNER_TEMP/report-$GITHUB_RUN_ATTEMPT.json" "$@"
       - name: Upload the report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: proctor-report-${{ github.run_attempt }}
           path: ${{ runner.temp }}/report-${{ github.run_attempt }}.json
+          retention-days: 14
           if-no-files-found: error
 
   verdict:
     name: Proctor verdict
-    needs: [build, verify]
+    needs: [approval, build, verify]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -118,14 +180,19 @@ jobs:
           path: ${{ runner.temp }}/report
       - name: Set up Proctor
         id: proctor
-        uses: bezmoradi/proctor/actions/setup-proctor@d4040c5d534aa25d4a7ff024a2d7d3f18885fa7a
+        uses: bezmoradi/proctor/actions/setup-proctor@caacb8423cd82d7da054ef8c11df8493974104e6
         with:
-          version: ${{ env.PROCTOR_VERSION }}
-          sha256: ${{ env.PROCTOR_SHA256 }}
-      - name: Every job succeeded and the report is a passing authoritative run of this commit, its jobs in pinned containers
+          version: ${{ needs.verify.outputs.proctor-version || env.PROCTOR_SERIES }}
+      - name: Every job succeeded and the report is a passing authoritative run of this commit
         env:
           PROCTOR_BIN: ${{ steps.proctor.outputs.bin }}
           NEEDS: ${{ toJSON(needs) }}
+          VERSION: ${{ steps.proctor.outputs.version }}
+          CHANGES: ${{ needs.approval.outputs.changes }}
         run: |
+          set --
+          if [ -n "$CHANGES" ]; then
+            set -- --protected-changes "$CHANGES"
+          fi
           "$PROCTOR_BIN/proctor" report verdict "$RUNNER_TEMP/report/report-$GITHUB_RUN_ATTEMPT.json" \
-            --github --needs "$NEEDS" --proof job_container --proctor-version "$PROCTOR_VERSION"
+            --github --needs "$NEEDS" --proctor-version "$VERSION" --proof jobs/job_container "$@"
