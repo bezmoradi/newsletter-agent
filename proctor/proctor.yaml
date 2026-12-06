@@ -1,53 +1,14 @@
-project: newsletter-agent
+project: proctor-nl
 manifest: manifest.yaml
 protected_paths: [compose.yaml, db/init-agent.sql]
 protected_owners: ["@bezmoradi"]
 requires:
-  proctor: "0.8"
-  features:
-    - app_logs
-    - ci.approval
-    - compose
-    - compose.outputs
-    - diff.github_event
-    - environment
-    - environment.checkout
-    - environment.name
-    - environment.prepare
-    - environment.shared_dir
-    - fake
-    - fake.file
-    - fake.received
-    - manifest.split
-    - matchers.at_least
-    - matchers.contains_lists
-    - matchers.excludes
-    - matchers.matches
-    - matchers.value_claims
-    - mutate
-    - mutate.environment
-    - paths.negative_indexes
-    - postgres.timeout
-    - references.time
-    - relations
-    - report.verdict
-    - report.verdict_all_proofs
-    - report.verdict_driver_proof
-    - report.verdict_unowned_changes
-    - run.base_environment
-    - run.base_environment_approved_head
-    - run.github_event
-    - run.instances
-    - sim.modes
-    - spy
-    - spy.jsonl
+  proctor: "0.10"
 environment:
-  name: proctor-nl
   prepare: env/prepare.sh
   up: env/up.sh
   down: env/down.sh
   instances: { max: 2 }
-  parallel_safe: true
 mutation:
   mutants: mutants.yaml
 time_limits:

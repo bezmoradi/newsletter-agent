@@ -1153,6 +1153,8 @@ The project has no unit or integration tests, by the owner's rule. Since 2026-12
 
 - **The Proctor workflow's approval job and release series, on the Mac, 2026-12-05.** `actionlint` 1.7.7 with `shellcheck` and `zizmor` found nothing in the changed workflows, and Proctor 0.8.1's `validate` passed with the features the workflow uses listed in `requires.features`. `--proof jobs/job_container` names the compose driver as `proctor.yaml` does, the form `report verdict` matches a driver's proofs by. The approval job, the head's environment under the label and the verdict with the run's Proctor release run on GitHub only.
 
+- **The move to Proctor's 0.10 series (issue #56), on the Mac, 2026-12-05.** Proctor 0.10.0's `validate` passed the suite with `requires.proctor: "0.10"`, without `requires.features`, `environment.name` and `parallel_safe`, which 0.9 removed, and with `project: proctor-nl`, the old `environment.name`, so instances and their Compose projects keep the names `proctor-nl-<n>`. The workflow's `PROCTOR_SERIES` moved to `"0.10"`; every flag it passes to `ci approval`, `diff`, `run` and `report verdict` is still in 0.10.0. The suite runs on GitHub only: the base commit's `proctor.yaml` is in the 0.8 form, which 0.10 refuses (ENV-07), so that pull request's run takes the environment from its head under your `review-override` label.
+
 Not verified yet:
 
 - whether the summaries save you opening the link in most cases (REQ-86), and whether a day's runs fit the plan's limits;
