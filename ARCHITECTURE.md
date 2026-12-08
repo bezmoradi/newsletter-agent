@@ -314,6 +314,7 @@ newsletter-agent/
   .pre-commit-config.yaml     the same checks, on each commit and push
   .gitleaks.toml              the secret scan's extra rule for the Claude token
   .squawk.toml                the migration rules that don't fit this project, switched off
+  .claude/settings.json       turns on Proctor's Claude Code plugin for the repository
   CLAUDE.local.md             gitignored, like every *.local and *.local.* file: private notes
                               about the owner's machines, never committed (REQ-53)
   config/newsletters/<key>/   one folder per newsletter; the folder name is its key

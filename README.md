@@ -393,6 +393,8 @@ uv run pre-commit run --all-files --hook-stage pre-push
 
 `pre-commit install` adds two git hooks; run it once per clone. The fast checks run on every `git commit`, and the slower ones, types, duplicates, the vulnerability audit and the gitleaks secret scan, run on every `git push`. The last two commands run each stage by hand.
 
+`.claude/settings.json` turns on [Proctor's Claude Code plugin](https://github.com/bezmoradi/proctor/blob/main/docs/guides/agents.md#the-claude-code-plugin), whose skill helps Claude work with the specifications in `proctor/`, and whose hook warns it when a change weakens them. Claude Code adds Proctor's marketplace once you trust the folder and start a session in it; then install the plugin once per clone, from `/plugin` or with `claude plugin install proctor@proctor --scope project`.
+
 **Making a change.** Changes reach `main` only through a pull request:
 
 1. Open an issue for the change.
